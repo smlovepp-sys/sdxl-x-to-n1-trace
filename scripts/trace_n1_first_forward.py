@@ -263,14 +263,15 @@ def main():
             .reshape(batch, heads, grid_h, grid_w),
     }
 
-    q1_manual = F.linear(
-        positive["attn1_input"],
-        attention.to_q.weight,
-        attention.to_q.bias,
-    )
-    q_projection_check = (
-        q1_manual.float() - positive["Q_projected"].float()
-    ).abs().max().item()
+    with torch.inference_mode():
+        q1_manual = F.linear(
+            positive["attn1_input"],
+            attention.to_q.weight,
+            attention.to_q.bias,
+        )
+        q_projection_check = (
+            q1_manual.float() - positive["Q_projected"].float()
+        ).abs().max().item()
 
     summary = {
         "target_block": args.target_block,
