@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace an SDXL block input through attn1 into the next cross-attention."""
+"""Legacy follow-up trace of attn1-updated X into Diffusers attn2."""
 
 import argparse
 import json
@@ -23,7 +23,7 @@ DEFAULT_TARGET = "down_blocks.1.attentions.0.transformer_blocks.0"
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="Local SDXL .safetensors checkpoint")
-    parser.add_argument("--output", default="X_TO_N1_repeat_summary.json")
+    parser.add_argument("--output", default="legacy_attn2_repeat_summary.json")
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
     parser.add_argument("--target-block", default=DEFAULT_TARGET)
     parser.add_argument("--seeds", nargs="+", type=int, default=[42, 43, 44])

@@ -1,75 +1,57 @@
-# SDXL X → N1 Runtime Trace
+# SDXL N1 spatial Q trace
 
-An instrumented SDXL experiment tracing the state entering a Transformer block, its update through `attn1`, and the resulting query-to-text attention relation in `attn2`.
+This repository is about the spatial self-attention stage called **N1** in the experimenter's terminology. In Diffusers, that module is `BasicTransformerBlock.attn1`. It is not the text cross-attention module `attn2`.
 
-The original question behind this repository is operational: **where is the spatial state entering a particular attention block, how can it be captured and labeled, and how does its update alter the next cross-attention query?**
-
-## What is measured
-
-The default target is:
+The central trace is the first UNet evaluation, before the scheduler updates the latent:
 
 ```text
-down_blocks.1.attentions.0.transformer_blocks.0
+initial noise + prompt conditioning
+  → upstream UNet computation
+  → X at the selected Transformer block
+  → norm1(X) / actual attn1 input
+  → attn1.to_q, to_k, to_v
+  → N1 spatial QK attention
 ```
 
-For each seed and timestep, the script captures:
+`X` is a spatial latent feature representation, not an RGB image. At the default 128×128 latent input, `down_blocks.1` operates on a 64×64 spatial grid. Each spatial location has a 640-channel state; the attention projections split that width into 10 heads × 64 dimensions. N1's Q, K, and V are all projected from the same spatial-side input. The attention sequence is spatial positions attending to spatial positions, not 77 text tokens.
 
-- `X0`: input to the selected `BasicTransformerBlock`.
-- `X1`: state entering `norm2`, after the `attn1` residual update.
-- Native `attn2.to_q` and `attn2.to_k` projections.
-- A baseline `Q0 = to_q(norm2(X0))`, computed with the same model weights.
-- The actual query `Q1`, captured during the native forward pass.
-- Reconstructed attention weights for `Q0 × K` and `Q1 × K`, plus per-head token deltas.
+The prompt can influence this X through computations upstream of the selected block. The test compares the positive prompt with an empty prompt while holding the initial noise and timestep fixed. This measures whether prompt conditioning changes the X/Q/K/V that arrive at N1. It does not claim X is made from text alone: the latent, timestep, and upstream learned computations also contribute.
 
-`Q0` is a counterfactual baseline, not a query produced by the native forward pass. The reported attention weights are reconstructed from the captured Q/K projections using scaled dot-product and softmax; they are not captured from an attention kernel. All 77 text positions participate in softmax, including special/padding positions. The token table labels lexical positions using tokenizer 2.
+## Run the N1 test
 
-## Run
-
-Install PyTorch and Diffusers in the environment used to load your SDXL checkpoint, then run:
-
-```bash
-python scripts/trace_x_to_n1.py \
-  --model /path/to/your/sdxl-checkpoint.safetensors \
-  --output results/my_run.json \
-  --seeds 42 43 44 \
-  --timesteps 250 500 750
-```
-
-The script uses local checkpoint loading and does not upload model files. On Windows, quote paths containing spaces:
+Pass the path to your local checkpoint:
 
 ```powershell
-python scripts/trace_x_to_n1.py --model "D:\models\your-model.safetensors"
+python scripts/trace_n1_first_forward.py `
+  --model "D:\sd-webui-forge-neo\models\Stable-diffusion\YOUR_MODEL.safetensors" `
+  --output-dir "N1_FIRST_FORWARD_TRACE"
 ```
 
-## Observed repeat run
+By default, it uses the same style of standalone forward as the original test: seeded raw Gaussian noise, timestep 500, and no scheduler latent update. It runs that identical input once with the prompt and once with an empty prompt. This isolates the prompt-conditioned difference at the first UNet evaluation in this setup; it is not intended to reproduce every scheduler's production input scaling. It captures the selected block X, the actual input delivered to `attn1`, and native N1 Q/K/V. It also reconstructs QK attention only for a few selected spatial query locations, avoiding allocation of the full 10×4096×4096 attention tensor.
 
-The checked-in result uses a locally supplied SDXL checkpoint whose identity is intentionally omitted, one prompt, three seeds (`42, 43, 44`), and three timesteps (`250, 500, 750`). Values below are mean ± sample standard deviation across the three seeds:
+The outputs are:
 
-| Timestep | X relative change | Q relative change | Q cosine | Attention JS |
-|---:|---:|---:|---:|---:|
-| 250 | 0.6516 ± 0.0035 | 0.7650 ± 0.0083 | 0.7704 ± 0.0033 | 0.04016 ± 0.00110 |
-| 500 | 0.5238 ± 0.0017 | 0.6545 ± 0.0032 | 0.8088 ± 0.0016 | 0.02722 ± 0.00071 |
-| 750 | 0.4171 ± 0.0036 | 0.5948 ± 0.0078 | 0.8435 ± 0.0042 | 0.02985 ± 0.00113 |
+- `summary.json`: shapes, prompt-vs-empty deltas, per-head Q cosine, and sparse-attention metadata.
+- `N1_first_forward_prompt_vs_empty.npz`: spatial X/Q/K/V and selected-query attention maps for both conditions, plus 64×64 delta maps.
 
-In this run, head 7 had the largest average absolute lexical-token attention delta. Its spatially averaged attention to `background` increased by about `0.0344` at timestep 500 and `0.1327` at timestep 750, consistently across the three seeds. This is a measurement for this model, prompt, block, and setup—not evidence that the head semantically “represents background” or that these values are pixel-level attribution.
+The Q projection check recomputes `attn1.to_q(attn1_input)` and compares it with the native `to_q` output. This validates the capture boundary; it is not itself a semantic result.
 
-The full per-run, per-head token deltas are in [`results/X_TO_N1_repeat_summary.json`](results/X_TO_N1_repeat_summary.json).
+## Prior result in this repository
 
-## Interpretation limits
+The earlier repeatability script and its output were focused on Diffusers `attn2` (text cross-attention), despite the original filename suggesting otherwise. They are retained as explicitly labeled legacy material:
 
-- The experiment traces the selected block. It does not record every upstream operation that constructed `X0`.
-- A change in attention weights is not by itself a causal explanation of final image pixels.
-- The repeated run covers one checkpoint and one prompt; broader claims require more prompts, checkpoints, and controlled interventions.
-- `Q1_projection_check_max_abs = 0` checks that the captured query is reproducible with the same projection. It is an instrumentation consistency check, not independent evidence about model semantics.
+- [`scripts/trace_attn2_followup_legacy.py`](scripts/trace_attn2_followup_legacy.py)
+- [`results/legacy_attn2_repeat_summary.json`](results/legacy_attn2_repeat_summary.json)
 
-## Related work and feedback sought
+Those measurements do **not** answer the N1 spatial-Q question and should not be cited as N1 results.
 
-Related work analyzes or controls cross-attention, including [Prompt-to-Prompt](https://arxiv.org/abs/2208.01626), [DAAM](https://arxiv.org/abs/2210.04885), and [Attend-and-Excite](https://arxiv.org/abs/2301.13826). This repository does not claim those works are unrelated or that this tracing approach is novel. The open question is narrower:
+## Limits and feedback
 
-> Are there prior papers, tutorials, or codebases that explicitly document the runtime provenance of an SDXL attention input state (`X`), capture its before/after residual states, and trace the resulting Q/K relation at the next attention stage?
+- The prompt-vs-empty comparison shows conditioning-associated changes for one fixed noise sample and timestep; it is not by itself a causal decomposition of every upstream contribution.
+- Q vectors are learned feature-space queries, not RGB pixels or direct semantic labels.
+- Sparse QK maps show where selected spatial queries route attention over spatial keys. They are not final-image pixel attribution.
+- Replications across seeds, prompts, checkpoints, and controlled upstream interventions are needed before generalizing.
 
-Pointers to closely matching work, corrections to the tensor interpretation, and replication results on other checkpoints are welcome.
+Related prompt-to-spatial cross-attention work is not automatically a precedent for this N1 question. Corrections, closely matching N1 references, and replications are welcome.
 
-## Notes
-
-The initial tracing question and measurements were provided by the experimenter; the repeatability harness and repository write-up were prepared collaboratively with AI assistance. No model weights are included. No license is granted at this time.
+The initial tracing question and measurements were provided by the experimenter; the N1 comparison harness and repository write-up were prepared collaboratively with AI assistance. No model weights are included. No license is granted at this time.
