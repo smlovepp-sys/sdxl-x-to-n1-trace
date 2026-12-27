@@ -27,12 +27,12 @@ python scripts/trace_n1_first_forward.py `
   --output-dir "N1_FIRST_FORWARD_TRACE"
 ```
 
-By default, it uses the same style of standalone forward as the original test: seeded raw Gaussian noise, timestep 500, and no scheduler latent update. It runs that identical input once with the prompt and once with an empty prompt. This isolates the prompt-conditioned difference at the first UNet evaluation in this setup; it is not intended to reproduce every scheduler's production input scaling. It captures the selected block X, the actual input delivered to `attn1`, and native N1 Q/K/V. It also reconstructs QK attention only for a few selected spatial query locations, avoiding allocation of the full 10×4096×4096 attention tensor.
+By default, it uses the same style of standalone forward as the original test: seeded raw Gaussian noise, timestep 500, and no scheduler latent update. It runs that identical input once with the prompt and once with an empty prompt. This isolates the prompt-conditioned difference at the first UNet evaluation in this setup; it is not intended to reproduce every scheduler's production input scaling. It captures the selected block X, the actual input delivered to `attn1`, and native N1 Q/K/V. It computes QK attention in query chunks and records the top eight spatial keys for every spatial query, avoiding allocation of the full 10×4096×4096 matrix; a few selected query locations also retain their full spatial attention maps.
 
 The outputs are:
 
 - `summary.json`: shapes, prompt-vs-empty deltas, per-head Q cosine, and sparse-attention metadata.
-- `N1_first_forward_prompt_vs_empty.npz`: spatial X/Q/K/V and selected-query attention maps for both conditions, plus 64×64 delta maps.
+- `N1_first_forward_prompt_vs_empty.npz`: spatial X/Q/K/V and 64×64 delta maps for both conditions, top-k spatial key locations and weights for every query, and selected-query full attention maps.
 
 The Q projection check recomputes `attn1.to_q(attn1_input)` and compares it with the native `to_q` output. This validates the capture boundary; it is not itself a semantic result.
 

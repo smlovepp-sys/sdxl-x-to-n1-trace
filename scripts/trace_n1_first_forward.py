@@ -37,6 +37,8 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timestep", type=int, default=500)
     parser.add_argument("--latent-size", type=int, default=128)
+    parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--query-chunk-size", type=int, default=128)
     parser.add_argument(
         "--query-points",
         nargs="*",
@@ -163,6 +165,60 @@ def sparse_self_attention(q_heads, k_heads, query_points, scale):
     return torch.softmax(logits, dim=-1)
 
 
+@torch.inference_mode()
+def topk_spatial_attention(q_heads, k_heads, top_k, chunk_size, scale):
+    batch, heads, seq_len, _ = q_heads.shape
+    if not 1 <= top_k <= seq_len:
+        raise ValueError(f"top-k must be between 1 and {seq_len}")
+    if chunk_size < 1:
+        raise ValueError("query-chunk-size must be positive")
+
+    top_indices = torch.empty(
+        (batch, heads, seq_len, top_k), device=q_heads.device, dtype=torch.int32
+    )
+    top_weights = torch.empty(
+        (batch, heads, seq_len, top_k), device=q_heads.device, dtype=torch.float32
+    )
+    self_weights = torch.empty(
+        (batch, heads, seq_len), device=q_heads.device, dtype=torch.float32
+    )
+    received_weights = torch.zeros(
+        (batch, heads, seq_len), device=q_heads.device, dtype=torch.float32
+    )
+    entropy_sum = torch.zeros((batch, heads), device=q_heads.device)
+    max_weight_sum = torch.zeros((batch, heads), device=q_heads.device)
+    key_transposed = k_heads.transpose(-1, -2)
+
+    for start in range(0, seq_len, chunk_size):
+        end = min(start + chunk_size, seq_len)
+        logits = torch.matmul(q_heads[:, :, start:end], key_transposed) * scale
+        weights = torch.softmax(logits, dim=-1)
+        values, indices = torch.topk(weights, k=top_k, dim=-1)
+
+        top_indices[:, :, start:end] = indices.to(torch.int32)
+        top_weights[:, :, start:end] = values
+        received_weights += weights.sum(dim=2)
+
+        own_indices = torch.arange(start, end, device=q_heads.device)
+        self_weights[:, :, start:end] = weights.gather(
+            -1,
+            own_indices.view(1, 1, -1, 1).expand(batch, heads, -1, 1),
+        ).squeeze(-1)
+        entropy_sum += -(
+            weights.clamp_min(1e-12) * weights.clamp_min(1e-12).log()
+        ).sum(dim=-1).sum(dim=-1)
+        max_weight_sum += values[..., 0].sum(dim=-1)
+
+    return {
+        "top_key_indices": top_indices,
+        "top_attention_weights": top_weights,
+        "self_attention_weights": self_weights,
+        "mean_attention_received_by_key": received_weights / seq_len,
+        "mean_query_entropy_by_head": (entropy_sum / seq_len).squeeze(0),
+        "mean_top1_weight_by_head": (max_weight_sum / seq_len).squeeze(0),
+    }
+
+
 def main():
     args = parse_args()
     model_path = Path(args.model).expanduser()
@@ -237,6 +293,8 @@ def main():
         raise RuntimeError(f"Q sequence {seq_len} != grid {grid_h}x{grid_w}")
     if len(args.query_points) and max(args.query_points) >= seq_len:
         raise ValueError(f"query-points must be below {seq_len}")
+    if args.top_k > seq_len:
+        raise ValueError(f"top-k must be at most {seq_len}")
 
     q_pos = split_heads(positive["Q"], heads).float()
     q_emp = split_heads(empty["Q"], heads).float()
@@ -249,6 +307,12 @@ def main():
     scale = float(getattr(attention, "scale", head_dim ** -0.5))
     sparse_pos = sparse_self_attention(q_pos, k_pos, args.query_points, scale)
     sparse_emp = sparse_self_attention(q_emp, k_emp, args.query_points, scale)
+    spatial_pos = topk_spatial_attention(
+        q_pos, k_pos, args.top_k, args.query_chunk_size, scale
+    )
+    spatial_emp = topk_spatial_attention(
+        q_emp, k_emp, args.top_k, args.query_chunk_size, scale
+    )
 
     q_cosine = F.cosine_similarity(q_pos, q_emp, dim=-1)
     per_position = {
@@ -305,6 +369,19 @@ def main():
             for index in args.query_points
         ],
         "sparse_QK_attention_shape": list(sparse_pos.shape),
+        "full_spatial_query_count": seq_len,
+        "spatial_top_k": args.top_k,
+        "query_chunk_size": args.query_chunk_size,
+        "N1_spatial_attention_summary": {
+            "prompt_mean_query_entropy_by_head":
+                spatial_pos["mean_query_entropy_by_head"].cpu().tolist(),
+            "empty_mean_query_entropy_by_head":
+                spatial_emp["mean_query_entropy_by_head"].cpu().tolist(),
+            "prompt_mean_top1_weight_by_head":
+                spatial_pos["mean_top1_weight_by_head"].cpu().tolist(),
+            "empty_mean_top1_weight_by_head":
+                spatial_emp["mean_top1_weight_by_head"].cpu().tolist(),
+        },
     }
 
     output_dir = Path(args.output_dir)
@@ -323,6 +400,22 @@ def main():
         "V_empty_heads": v_emp.cpu().numpy(),
         "sparse_QK_attention_prompt": sparse_pos.cpu().numpy(),
         "sparse_QK_attention_empty": sparse_emp.cpu().numpy(),
+        "top_spatial_key_indices_prompt":
+            spatial_pos["top_key_indices"].cpu().numpy(),
+        "top_spatial_key_indices_empty":
+            spatial_emp["top_key_indices"].cpu().numpy(),
+        "top_spatial_attention_weights_prompt":
+            spatial_pos["top_attention_weights"].cpu().numpy(),
+        "top_spatial_attention_weights_empty":
+            spatial_emp["top_attention_weights"].cpu().numpy(),
+        "self_attention_weights_prompt":
+            spatial_pos["self_attention_weights"].cpu().numpy(),
+        "self_attention_weights_empty":
+            spatial_emp["self_attention_weights"].cpu().numpy(),
+        "mean_attention_received_by_key_prompt":
+            spatial_pos["mean_attention_received_by_key"].cpu().numpy(),
+        "mean_attention_received_by_key_empty":
+            spatial_emp["mean_attention_received_by_key"].cpu().numpy(),
     }
     arrays.update({name: value.cpu().numpy() for name, value in per_position.items()})
     np.savez_compressed(npz_path, **arrays)
