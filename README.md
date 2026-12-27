@@ -62,6 +62,15 @@ It captures the block input, the state after the N1 (`attn1`) residual, the stat
 
 Important implementation detail: in Diffusers `BasicTransformerBlock`, the order is `attn1 → attn2 → FFN`, not `attn1 → FFN → attn2`. Thus FFN cannot change the already-computed `attn2` query in the same block; it can affect later blocks. The script records the actual module order so the measured transition is explicit. FFT band summaries are diagnostics, not by themselves proof of semantic “high-/low-frequency selection.”
 
+To scan all compatible UNet transformer blocks in one first-forward pass and compare the N1 residual, N2 residual, and FFN-stage spatial maps, run:
+
+```powershell
+python scripts/trace_all_ffn_transitions.py `
+  --model "D:\path\to\your-sdxl-checkpoint.safetensors"
+```
+
+This exports per-block stage metrics and compact RMS/delta maps. It can take longer than a single-block capture because it measures every transformer block. Its radial FFT fractions use fixed bands and are not interchangeable with another LF score unless the definitions match.
+
 ## Prior result in this repository
 
 The earlier repeatability script and its output were focused on Diffusers `attn2` (text cross-attention), despite the original filename suggesting otherwise. They are retained as explicitly labeled legacy material:
