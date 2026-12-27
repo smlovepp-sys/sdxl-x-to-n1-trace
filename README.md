@@ -36,6 +36,19 @@ The outputs are:
 
 The Q projection check recomputes `attn1.to_q(attn1_input)` and compares it with the native `to_q` output. This validates the capture boundary; it is not itself a semantic result.
 
+## Map the N1-updated state to prompt tokens
+
+To see which lexical prompt positions receive attention at each spatial query after N1, run:
+
+```powershell
+python scripts/trace_n1_to_prompt_token_maps.py `
+  --model "D:\path\to\your-sdxl-checkpoint.safetensors"
+```
+
+This captures the real `attn2` query **as a readout of the N1-updated spatial state**. It compares that native query with a counterfactual query computed from the same block input before N1, while holding the prompt K fixed. The output maps have spatial-query × lexical-token axes. BOS/EOS/padding and punctuation-only pieces are omitted from the lexical maps. Both the original 77-position softmax mass on lexical tokens and a distribution renormalized over lexical tokens only are saved; these answer different questions.
+
+The script saves `N1_to_prompt_token_maps.npz` and `summary.json`. The maps show attention allocation, not a causal decomposition of each token's contribution to X. Token weights also remain tokenizer pieces (for example, repeated words have different positions).
+
 ## Prior result in this repository
 
 The earlier repeatability script and its output were focused on Diffusers `attn2` (text cross-attention), despite the original filename suggesting otherwise. They are retained as explicitly labeled legacy material:
