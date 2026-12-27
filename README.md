@@ -49,6 +49,19 @@ This captures the real `attn2` query **as a readout of the N1-updated spatial st
 
 The script saves `N1_to_prompt_token_maps.npz` and `summary.json`. The maps show attention allocation, not a causal decomposition of each token's contribution to X. Token weights also remain tokenizer pieces (for example, repeated words have different positions).
 
+## Inspect the N1/FFN stage transition
+
+To compare the native residual stream around N1 and the feed-forward network, run:
+
+```powershell
+python scripts/trace_n1_ffn_stages.py `
+  --model "D:\path\to\your-sdxl-checkpoint.safetensors"
+```
+
+It captures the block input, the state after the N1 (`attn1`) residual, the state before FFN, the FFN branch output, and the block output. It also reports low/mid/high spatial Fourier-energy fractions for those states and for the stage deltas, and saves the captured tensors to `N1_FFN_stages.npz`.
+
+Important implementation detail: in Diffusers `BasicTransformerBlock`, the order is `attn1 → attn2 → FFN`, not `attn1 → FFN → attn2`. Thus FFN cannot change the already-computed `attn2` query in the same block; it can affect later blocks. The script records the actual module order so the measured transition is explicit. FFT band summaries are diagnostics, not by themselves proof of semantic “high-/low-frequency selection.”
+
 ## Prior result in this repository
 
 The earlier repeatability script and its output were focused on Diffusers `attn2` (text cross-attention), despite the original filename suggesting otherwise. They are retained as explicitly labeled legacy material:
